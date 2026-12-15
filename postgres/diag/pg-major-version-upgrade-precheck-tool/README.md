@@ -16,7 +16,7 @@ Blue/Green deployment readiness.
 
 ## Why use this tool
 
-- Runs **51 comprehensive checks** to validate major version upgrade readiness.
+- Runs **61 comprehensive checks** to validate major version upgrade readiness.
 - Detects upgrade **blockers** (unsupported data types, incompatible
   extensions, `reg*` types, unknown-type columns, and more) before they cause a
   failed or rolled-back upgrade.
@@ -62,9 +62,9 @@ Prerequisites: `bash 4.0+`, `psql`, `aws cli` (for RDS mode), `jq`.
 
 ## What it checks
 
-- **25 standard pre-upgrade checks** (always executed)
-- **14 Blue/Green deployment checks** (optional, `--blue-green`)
-- **12 critical upgrade blocker checks** (always executed, version-conditional)
+- **29 standard pre-upgrade checks** (always executed)
+- **11 Blue/Green deployment checks** (optional, `--blue-green`)
+- **21 critical upgrade blocker checks** (always executed, version-conditional)
 - Cross-database iteration for extension, data type, and compatibility checks
 - Instance-wide `max_locks_per_transaction` calculation with a 20% safety buffer
 

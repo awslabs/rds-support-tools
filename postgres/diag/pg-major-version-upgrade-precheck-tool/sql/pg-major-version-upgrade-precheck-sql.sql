@@ -2203,6 +2203,153 @@ SELECT (:source_ge_17 = 'true' AND :target_ge_18 = 'true')::text AS need_c51 \gs
 
 \echo ''
 
+-- --------------------------------------------
+-- Check 52. extension_acl_grantor_mismatch [per-database]
+-- --------------------------------------------
+-- An extension object whose owner changed after installation keeps the original
+-- grantor in pg_init_privs.  pg_upgrade rebuilds those initial privileges under
+-- SET SESSION AUTHORIZATION of that grantor, which no longer owns the object, so
+-- pg_restore aborts with 'permission denied'.  A superuser grantor is exempt: it
+-- bypasses the ownership check and the snapshot repairs itself during the upgrade.
+\echo '=== 52. extension_acl_grantor_mismatch [per-database] ==='
+
+SELECT (count(*) > 0)::text AS c52_failed,
+       CASE WHEN count(*) > 0
+            THEN '❌ FAILED: ' || count(*) || ' extension object(s) whose owner no longer matches the grantor recorded in pg_init_privs. ' ||
+                 'pg_upgrade replays the initial privileges as that grantor and pg_restore aborts with permission denied. ' ||
+                 'Restore the owner to the recorded grantor, or drop the extension before the upgrade and re-create it afterwards.'
+            ELSE '✓ PASSED'
+       END AS c52_status
+FROM (
+    WITH owners AS (
+        SELECT 'pg_proc'::regclass AS cls, oid, proowner AS owner FROM pg_catalog.pg_proc
+        UNION ALL SELECT 'pg_class'::regclass, oid, relowner FROM pg_catalog.pg_class
+        UNION ALL SELECT 'pg_type'::regclass, oid, typowner FROM pg_catalog.pg_type
+        UNION ALL SELECT 'pg_namespace'::regclass, oid, nspowner FROM pg_catalog.pg_namespace
+        UNION ALL SELECT 'pg_language'::regclass, oid, lanowner FROM pg_catalog.pg_language
+        UNION ALL SELECT 'pg_foreign_data_wrapper'::regclass, oid, fdwowner FROM pg_catalog.pg_foreign_data_wrapper
+        UNION ALL SELECT 'pg_foreign_server'::regclass, oid, srvowner FROM pg_catalog.pg_foreign_server
+    )
+    SELECT DISTINCT e.extname, i.type, i.identity, o.owner, a.grantor
+    FROM pg_catalog.pg_init_privs ip
+    JOIN owners o ON o.cls = ip.classoid AND o.oid = ip.objoid
+    CROSS JOIN LATERAL pg_catalog.aclexplode(ip.initprivs) a
+    CROSS JOIN LATERAL pg_catalog.pg_identify_object(ip.classoid, ip.objoid, ip.objsubid) i
+    LEFT JOIN pg_catalog.pg_depend d ON d.classid = ip.classoid AND d.objid = ip.objoid AND d.deptype = 'e'
+    LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+    WHERE ip.privtype = 'e'
+      AND a.grantor <> o.owner
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = a.grantor AND r.rolsuper)
+) x \gset
+\echo :c52_status
+
+\if :c52_failed
+    WITH owners AS (
+        SELECT 'pg_proc'::regclass AS cls, oid, proowner AS owner FROM pg_catalog.pg_proc
+        UNION ALL SELECT 'pg_class'::regclass, oid, relowner FROM pg_catalog.pg_class
+        UNION ALL SELECT 'pg_type'::regclass, oid, typowner FROM pg_catalog.pg_type
+        UNION ALL SELECT 'pg_namespace'::regclass, oid, nspowner FROM pg_catalog.pg_namespace
+        UNION ALL SELECT 'pg_language'::regclass, oid, lanowner FROM pg_catalog.pg_language
+        UNION ALL SELECT 'pg_foreign_data_wrapper'::regclass, oid, fdwowner FROM pg_catalog.pg_foreign_data_wrapper
+        UNION ALL SELECT 'pg_foreign_server'::regclass, oid, srvowner FROM pg_catalog.pg_foreign_server
+    )
+    SELECT DISTINCT
+        e.extname AS extension_name,
+        i.type AS object_type,
+        i.identity AS object_name,
+        pg_catalog.pg_get_userbyid(o.owner) AS current_owner,
+        pg_catalog.pg_get_userbyid(a.grantor) AS initprivs_grantor,
+        CASE WHEN ip.objsubid = 0
+             THEN 'ALTER ' || upper(i.type) || ' ' || i.identity || ' OWNER TO ' || quote_ident(pg_catalog.pg_get_userbyid(a.grantor)) || ';'
+             ELSE 'Column-level ACL - set the parent table owner to ' || quote_ident(pg_catalog.pg_get_userbyid(a.grantor)) END AS suggested_fix
+    FROM pg_catalog.pg_init_privs ip
+    JOIN owners o ON o.cls = ip.classoid AND o.oid = ip.objoid
+    CROSS JOIN LATERAL pg_catalog.aclexplode(ip.initprivs) a
+    CROSS JOIN LATERAL pg_catalog.pg_identify_object(ip.classoid, ip.objoid, ip.objsubid) i
+    LEFT JOIN pg_catalog.pg_depend d ON d.classid = ip.classoid AND d.objid = ip.objoid AND d.deptype = 'e'
+    LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+    WHERE ip.privtype = 'e'
+      AND a.grantor <> o.owner
+      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = a.grantor AND r.rolsuper)
+    ORDER BY 1, 2, 3;
+\endif
+
+\echo ''
+
+-- --------------------------------------------
+-- Check 53. expression_index_schema_privilege [per-database]
+-- --------------------------------------------
+-- pg_upgrade restores objects before privileges, and CREATE INDEX evaluates the
+-- index expression as the table owner, so an inlinable SQL function whose body
+-- reaches another schema fails with 'permission denied for schema'.  Ownership and
+-- role membership are restored in the main pass, so only GRANT-based access breaks.
+-- Only inlinable functions matter: pg_upgrade preserves relfilenodes and never
+-- rebuilds indexes, so a function the planner refuses to inline never executes.
+\echo '=== 53. expression_index_schema_privilege [per-database] ==='
+
+SELECT (count(*) > 0)::text AS c53_failed,
+       CASE WHEN count(*) > 0
+            THEN '❌ FAILED: ' || count(*) || ' expression index(es) whose inlined SQL function reaches a schema the table owner cannot reach without a GRANT. ' ||
+                 'Drop the index before the upgrade and re-create it after, or give the schema to a dedicated NOLOGIN role granted to the table owners. ' ||
+                 'The match is textual: confirm the function body really calls into that schema before acting.'
+            ELSE '✓ PASSED'
+       END AS c53_status
+FROM (
+    WITH inlinable AS (
+        SELECT ix.indexrelid, ix.indrelid, t.relowner AS owner_oid, p.oid AS funcoid,
+               regexp_replace(p.prosrc, '--.*$', '', 'gn') AS body
+        FROM pg_catalog.pg_index ix
+        JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+        JOIN pg_catalog.pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = ix.indexrelid
+                                   AND d.refclassid = 'pg_proc'::regclass
+        JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid
+        JOIN pg_catalog.pg_language l ON l.oid = p.prolang AND l.lanname = 'sql'
+        WHERE (ix.indexprs IS NOT NULL OR ix.indpred IS NOT NULL)
+          AND ix.indisvalid
+          AND NOT p.prosecdef
+          AND p.proconfig IS NULL
+    )
+    SELECT DISTINCT i.indexrelid, n.nspname
+    FROM inlinable i
+    JOIN pg_catalog.pg_namespace n
+      ON n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+     AND i.body ~ ('\m' || n.nspname || '[[:space:]]*\.')
+    WHERE NOT pg_catalog.pg_has_role(i.owner_oid, n.nspowner, 'USAGE')
+) x \gset
+\echo :c53_status
+
+\if :c53_failed
+    WITH inlinable AS (
+        SELECT ix.indexrelid, ix.indrelid, t.relowner AS owner_oid, p.oid AS funcoid,
+               regexp_replace(p.prosrc, '--.*$', '', 'gn') AS body
+        FROM pg_catalog.pg_index ix
+        JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+        JOIN pg_catalog.pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = ix.indexrelid
+                                   AND d.refclassid = 'pg_proc'::regclass
+        JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid
+        JOIN pg_catalog.pg_language l ON l.oid = p.prolang AND l.lanname = 'sql'
+        WHERE (ix.indexprs IS NOT NULL OR ix.indpred IS NOT NULL)
+          AND ix.indisvalid
+          AND NOT p.prosecdef
+          AND p.proconfig IS NULL
+    )
+    SELECT DISTINCT
+        i.indrelid::regclass::text AS table_name,
+        i.indexrelid::regclass::text AS index_name,
+        pg_catalog.pg_get_userbyid(i.owner_oid) AS table_owner,
+        i.funcoid::regprocedure::text AS inlined_function,
+        n.nspname AS unreachable_schema,
+        'DROP INDEX ' || i.indexrelid::regclass::text || '; -- re-create after the upgrade' AS suggested_fix
+    FROM inlinable i
+    JOIN pg_catalog.pg_namespace n
+      ON n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+     AND i.body ~ ('\m' || n.nspname || '[[:space:]]*\.')
+    WHERE NOT pg_catalog.pg_has_role(i.owner_oid, n.nspowner, 'USAGE')
+    ORDER BY 1, 2, 5;
+\endif
+
+\echo ''
+
 -- ============================================
 -- Summary
 -- ============================================
@@ -2227,7 +2374,8 @@ FROM (VALUES
     ('39', :'c39_failed'), ('39b', :'c39b_failed'), ('40', :'c40_failed'),
     ('41', :'c41_failed'), ('42', :'c42_failed'), ('43', :'c43_failed'),
     ('44', :'c44_failed'), ('45', :'c45_failed'), ('46', :'c46_failed'),
-    ('47', :'c47_failed'), ('47b', :'c47b_failed'), ('48', :'c48_failed'), ('50', :'c50_failed')
+    ('47', :'c47_failed'), ('47b', :'c47b_failed'), ('48', :'c48_failed'), ('50', :'c50_failed'),
+    ('52', :'c52_failed'), ('53', :'c53_failed')
 ) AS t(check_name, failed)
 WHERE failed = 'true';
 

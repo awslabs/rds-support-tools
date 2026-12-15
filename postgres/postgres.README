@@ -66,9 +66,9 @@ pg-major-version-upgrade-precheck.sh            :   Aurora/RDS PostgreSQL Major 
                                         to validate upgrade readiness before a major version upgrade.
 
                                         Features:
-                                        - 25 standard pre-upgrade checks (always executed)
-                                        - 14 Blue/Green deployment checks (optional, with --blue-green flag)
-                                        - 12 critical upgrade blocker checks (always executed, version-conditional)
+                                        - 29 standard pre-upgrade checks (always executed)
+                                        - 11 Blue/Green deployment checks (optional, with --blue-green flag)
+                                        - 21 critical upgrade blocker checks (always executed, version-conditional)
                                         - Cross-database iteration for extension, data type, and compatibility checks
                                         - Instance-wide max_locks_per_transaction calculation with 20% safety buffer
                                         - HTML or plain text report output (--format html|text)
@@ -122,7 +122,7 @@ wrapper.sh                          :   Batch execution wrapper for pg-major-ver
                                             bash 4.0+, psql, aws cli, jq
                                             pg-major-version-upgrade-precheck.sh in the same directory
 
-                                        Tested on RDS PostgreSQL 11-18, Aurora PostgreSQL 11-17
+                                        Tested on RDS PostgreSQL 11-18, Aurora PostgreSQL 11-18
 
 ################################################################################
 rds-support-tools/postgres/diag/pg-major-version-upgrade-precheck-tool/sql/
@@ -133,9 +133,9 @@ pg-major-version-upgrade-precheck-sql.sql                :   Aurora/RDS PostgreS
                                                             upgrade readiness before a major version upgrade.
 
                                                             Features:
-                                                            - 25 standard pre-upgrade checks 
-                                                            - 14 Blue/Green deployment checks
-                                                            - 12 critical upgrade blocker checks
+                                                            - 29 standard pre-upgrade checks 
+                                                            - 11 Blue/Green deployment checks
+                                                            - 21 critical upgrade blocker checks
 
                                                             Usage:
                                                                 psql "host=<HOST> port=<PORT> user=<USER> dbname=postgres \
@@ -148,7 +148,7 @@ pg-major-version-upgrade-precheck-sql.sql                :   Aurora/RDS PostgreS
                                                             Prerequisites:
                                                                 Any PostgreSQL client (psql. etc.)
 
-                                                            Tested on RDS PostgreSQL 11-18, Aurora PostgreSQL 11-17
+                                                            Tested on RDS PostgreSQL 11-18, Aurora PostgreSQL 11-18
 
 ################################################################################
 rds-support-tools/postgres/diag/pg-major-version-upgrade-precheck-tool/plpgsql/
@@ -160,9 +160,9 @@ pg-major-version-upgrade-precheck-plpgsql.sql            :   Aurora/RDS PostgreS
                                                             Can be called from any PostgreSQL client.
 
                                                             Features:
-                                                            - 25 standard pre-upgrade checks
-                                                            - 14 Blue/Green deployment checks
-                                                            - 12 critical upgrade blocker checks
+                                                            - 29 standard pre-upgrade checks
+                                                            - 11 Blue/Green deployment checks
+                                                            - 21 critical upgrade blocker checks
 
                                                             Usage:
                                                                 -- Step 1: Load the function
@@ -182,7 +182,7 @@ pg-major-version-upgrade-precheck-plpgsql.sql            :   Aurora/RDS PostgreS
                                                             Prerequisites:
                                                                 Any PostgreSQL client (psql. etc.)
 
-                                                            Tested on RDS PostgreSQL 11-18, Aurora PostgreSQL 11-17
+                                                            Tested on RDS PostgreSQL 11-18, Aurora PostgreSQL 11-18
 
 #####################################
 rds-support-tools/postgres/diag/proc
