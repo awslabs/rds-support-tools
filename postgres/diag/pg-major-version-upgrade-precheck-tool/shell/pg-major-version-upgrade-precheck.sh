@@ -23,9 +23,9 @@
 #          with optional blue/green deployment specific checks
 # Features:
 #   - RDS configuration and CloudWatch metrics analysis
-#   - 23 standard SQL-based pre-upgrade checks (always executed)
+#   - 29 standard SQL-based pre-upgrade checks (always executed)
 #   - 11 additional blue/green deployment checks (optional with --blue-green flag)
-#   - 12 critical upgrade blocker checks (always executed, version-conditional)
+#   - 21 critical upgrade blocker checks (always executed, version-conditional)
 #   - Interactive HTML report with expandable details and checkbox indicators
 #   - Baseline statistics table creation
 #   - Support for both interactive and non-interactive execution
@@ -54,7 +54,7 @@
 #   - Check 35b: DTS Trigger Check for Blue/Green Deployments
 #   - Check 35c: max_locks_per_transaction Validation for Blue/Green Deployments
 #
-# Critical Upgrade Blocker Checks (36-51): Executed based on source/target version
+# Critical Upgrade Blocker Checks (36-53): Executed based on source/target version
 #   - Check 36: chkpass Extension (removed in PG 11) - target >= 11 only
 #   - Check 37: tsearch2 Extension (removed in PG 11) - target >= 11 only
 #   - Check 38: pg_repack Extension (must drop before PG >= 14) - target >= 14 only
@@ -74,6 +74,8 @@
 #   - Check 49: contrib/isn and int8 Passing Mismatch
 #   - Check 50: NOT NULL Inheritance Mismatch (fails pg_upgrade to PG 18+) - target >= 18 only
 #   - Check 51: Unicode-Dependent Objects - source >= 17 and target >= 18 only
+#   - Check 52: Extension Object ACL Grantor Mismatch (owner vs pg_init_privs grantor) - all versions
+#   - Check 53: Expression Index Schema Privilege (inlined SQL function reaches a GRANT-only schema) - all versions
 #
 # Version-Specific Checks: Automatically skipped when not applicable
 #   - Check 44: User-Defined Encoding Conversions (PG <= 13 only)
@@ -1855,6 +1857,14 @@ add_text_check_result() {
         INFO)    status_icon="— INFO" ;;
         *)       status_icon="? UNKNOWN" ;;
     esac
+    # Some check descriptions embed HTML markup for the interactive report.
+    # In the text report render <br> as a line break and drop any other tags.
+    case "${check_description}" in
+        *'<'*'>'*)
+            check_description=$(printf '%s' "${check_description}" \
+                | awk '{gsub(/<br[^>]*>/, "\n"); gsub(/<[^>]*>/, ""); print}')
+            ;;
+    esac
     
     cat >> "${output_file}" <<EOF
 --------------------------------------------------------------------------------
@@ -1937,7 +1947,7 @@ execute_check_all_dbs() {
     local output_file=$4
     local check_id=$5
 
-    echo "Running: ${check_name} (all databases)..."
+    echo "Running Check ${check_id}: ${check_name%% - what to check:*}"
 
     if ! get_all_databases; then
         write_check_result "${output_file}" "${check_name}" "${check_description}" \
@@ -1991,7 +2001,7 @@ ${db_result}
     # Critical upgrade blockers should be ERROR, not WARNING, when issues are found
     local base_check="${check_name%% - what to check:*}"
     case "${base_check}" in
-        "chkpass Extension Check"|"tsearch2 Extension Check"|"pg_repack Extension Check"|"System-Defined Composite Types in User Tables"|"aclitem Data Type Check (PostgreSQL 16+ Incompatibility)"|"sql_identifier Data Type Check (PostgreSQL 12+ Incompatibility)"|"Removed Data Types Check (abstime, reltime, tinterval)"|"Tables WITH OIDS Check"|"User-Defined Encoding Conversions Check"|"User-Defined Postfix Operators Check"|"Incompatible Polymorphic Functions Check"|"reg* Data Types in User Tables Check"|"Database Connection Settings Check"|"Invalid Logical Replication Slots Check"|"Inactive Logical Slots with Unconsumed WAL Check"|"Subscription State Check"|"NOT NULL Inheritance Mismatch Check"|"DTS Trigger Check"|"Table Requirements for Blue/Green Deployments"|"Publications Check for Blue/Green Deployments")
+        "chkpass Extension Check"|"tsearch2 Extension Check"|"pg_repack Extension Check"|"System-Defined Composite Types in User Tables"|"aclitem Data Type Check (PostgreSQL 16+ Incompatibility)"|"sql_identifier Data Type Check (PostgreSQL 12+ Incompatibility)"|"Removed Data Types Check (abstime, reltime, tinterval)"|"Tables WITH OIDS Check"|"User-Defined Encoding Conversions Check"|"User-Defined Postfix Operators Check"|"Incompatible Polymorphic Functions Check"|"reg* Data Types in User Tables Check"|"Database Connection Settings Check"|"Invalid Logical Replication Slots Check"|"Inactive Logical Slots with Unconsumed WAL Check"|"Subscription State Check"|"NOT NULL Inheritance Mismatch Check"|"DTS Trigger Check"|"Table Requirements for Blue/Green Deployments"|"Publications Check for Blue/Green Deployments"|"Extension Object ACL Grantor Mismatch Check"|"Expression Index Schema Privilege Check")
             if [ "${status}" = "WARNING" ]; then
                 status="ERROR"
             fi
@@ -2027,7 +2037,7 @@ execute_max_locks_all_dbs() {
     local output_file=$1
     local check_id=$2
 
-    echo "Running: max_locks_per_transaction Check (all databases)..."
+    echo "Running Check 35c: max_locks_per_transaction Check"
 
     if ! get_all_databases; then
         write_check_result "${output_file}" "max_locks_per_transaction Check" \
@@ -4293,7 +4303,7 @@ check_invalid_databases() {
     local output_file=$4
     local check_id=$5
     
-    echo "Running: ${check_name}..."
+    echo "Running Check ${check_id}: ${check_name%% - what to check:*}"
     
     local result
     result=$(echo "${sql_query}" | PGPASSWORD="${DB_PASS}" psql -X -v ON_ERROR_STOP=1 -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" 2>&1)    
@@ -4339,7 +4349,7 @@ check_database_age() {
     local output_file=$4
     local check_id=$5
     
-    echo "Running: ${check_name}..."
+    echo "Running Check ${check_id}: ${check_name%% - what to check:*}"
     
     local result
     result=$(echo "${sql_query}" | PGPASSWORD="${DB_PASS}" psql -X -v ON_ERROR_STOP=1 -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" 2>&1)    
@@ -4388,7 +4398,7 @@ execute_check() {
     local output_file=$4
     local check_id=$5
     
-    echo "Running: ${check_name}..."
+    echo "Running Check ${check_id}: ${check_name%% - what to check:*}"
     # echo "FUNCTION ENTRY: execute_check called with check_id=${check_id}" >&2
     
     local result
@@ -5233,7 +5243,7 @@ EOF
             "14"
         
         # Check 15: Extension Compatibility (all databases)
-        echo "Running: Installed Extensions - what to check: \"Extensions must be updated before major version upgrade\"..."
+        echo "Running Check 15: Installed Extensions"
         
         if ! get_all_databases; then
             write_check_result "${output_file}" \
@@ -5865,7 +5875,7 @@ Details: ${upgrade_targets}"
         # These checks are always executed regardless of blue/green mode
         
         echo ""
-        echo -e "${YELLOW}Running Critical Upgrade Blocker Checks (36-46)...${NC}"
+        echo -e "${YELLOW}Running Critical Upgrade Blocker Checks (36-53)...${NC}"
         echo ""
         
         # Check 36: chkpass Extension Check - Only when target >= 11
@@ -6446,6 +6456,86 @@ Details: ${upgrade_targets}"
             echo "Skipping Check 51 (Unicode-Dependent Objects) - Not applicable unless source >= 17 and target >= 18"
         fi
         
+        # Check 52: Extension Object ACL Grantor Mismatch (all databases)
+        # An extension member object whose owner changed after install keeps the original
+        # grantor in pg_init_privs. pg_upgrade rebuilds those initial privileges under
+        # SET SESSION AUTHORIZATION of that grantor, which no longer owns the object, so
+        # pg_restore aborts. A superuser grantor is exempt: it bypasses the ownership check
+        # and the snapshot self-heals during the upgrade.
+        execute_check_all_dbs \
+            "Extension Object ACL Grantor Mismatch Check - what to check: \"An extension object's owner differs from the grantor recorded in pg_init_privs. pg_upgrade rebuilds the initial privileges under SET SESSION AUTHORIZATION of that grantor, which no longer owns the object, and pg_restore aborts with 'permission denied'. Restore the owner to the recorded grantor before upgrading, or drop the reported extension before the upgrade and re-create it afterwards.\"" \
+            "Check extension member objects whose owner no longer matches the pg_init_privs grantor (non-superuser grantors only).<br><br>Columns: database | extension | object_type | object | current_owner | initprivs_grantor | suggested_fix" \
+            "WITH owners AS (
+                SELECT 'pg_proc'::regclass AS cls, oid, proowner AS owner FROM pg_catalog.pg_proc
+                UNION ALL SELECT 'pg_class'::regclass, oid, relowner FROM pg_catalog.pg_class
+                UNION ALL SELECT 'pg_type'::regclass, oid, typowner FROM pg_catalog.pg_type
+                UNION ALL SELECT 'pg_namespace'::regclass, oid, nspowner FROM pg_catalog.pg_namespace
+                UNION ALL SELECT 'pg_language'::regclass, oid, lanowner FROM pg_catalog.pg_language
+                UNION ALL SELECT 'pg_foreign_data_wrapper'::regclass, oid, fdwowner FROM pg_catalog.pg_foreign_data_wrapper
+                UNION ALL SELECT 'pg_foreign_server'::regclass, oid, srvowner FROM pg_catalog.pg_foreign_server
+            )
+            SELECT DISTINCT
+                current_database() AS database_name,
+                e.extname AS extension_name,
+                i.type AS object_type,
+                i.identity AS object_name,
+                pg_catalog.pg_get_userbyid(o.owner) AS current_owner,
+                pg_catalog.pg_get_userbyid(a.grantor) AS initprivs_grantor,
+                CASE WHEN ip.objsubid = 0
+                     THEN 'ALTER ' || upper(i.type) || ' ' || i.identity || ' OWNER TO ' || quote_ident(pg_catalog.pg_get_userbyid(a.grantor)) || ';'
+                     ELSE 'Column-level ACL - set the parent table owner to ' || quote_ident(pg_catalog.pg_get_userbyid(a.grantor)) END AS suggested_fix
+            FROM pg_catalog.pg_init_privs ip
+            JOIN owners o ON o.cls = ip.classoid AND o.oid = ip.objoid
+            CROSS JOIN LATERAL pg_catalog.aclexplode(ip.initprivs) a
+            CROSS JOIN LATERAL pg_catalog.pg_identify_object(ip.classoid, ip.objoid, ip.objsubid) i
+            LEFT JOIN pg_catalog.pg_depend d ON d.classid = ip.classoid AND d.objid = ip.objoid AND d.deptype = 'e'
+            LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+            WHERE ip.privtype = 'e'
+              AND a.grantor <> o.owner
+              AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = a.grantor AND r.rolsuper)
+            ORDER BY 2, 3, 4;" \
+            "${output_file}" \
+            "52"
+        # Check 53: Expression Index Schema Privilege (all databases)
+        # pg_restore recreates objects in its main pass and applies GRANTs only in a later
+        # pass. CREATE INDEX runs parse analysis as the restoring superuser, but DefineIndex
+        # switches to the table owner before planning, so an inlinable SQL function in the
+        # index expression resolves its body as the table owner. Any schema reached inside
+        # that body has no privileges yet, and the owner's USAGE still waits in the ACL pass.
+        # Ownership and role membership are restored in the main pass, so they are safe.
+        execute_check_all_dbs \
+            "Expression Index Schema Privilege Check - what to check: \"An expression index calls an inlinable SQL function whose body references another schema. pg_upgrade restores objects before privileges, so CREATE INDEX, which evaluates the expression as the table owner, fails with 'permission denied for schema'.<br><br>Fix: drop the index before the upgrade and re-create it after, or give the schema to a dedicated NOLOGIN role granted to the table owners, so access comes from ownership instead of a GRANT.<br><br>The match is textual, so confirm the body of inlined_function really calls into unreachable_schema before acting; a chain of two inlinable functions is not detected.\"" \
+            "Check expression indexes whose inlined SQL function reaches a schema the table owner neither owns nor is a member of the owner of.<br><br>Columns: database | table | index | table_owner | inlined_function | unreachable_schema | suggested_fix" \
+            "WITH inlinable AS (
+                SELECT ix.indexrelid, ix.indrelid, t.relowner AS owner_oid, p.oid AS funcoid,
+                       regexp_replace(p.prosrc, '--.*$', '', 'gn') AS body
+                FROM pg_catalog.pg_index ix
+                JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+                JOIN pg_catalog.pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = ix.indexrelid
+                                           AND d.refclassid = 'pg_proc'::regclass
+                JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid
+                JOIN pg_catalog.pg_language l ON l.oid = p.prolang AND l.lanname = 'sql'
+                WHERE (ix.indexprs IS NOT NULL OR ix.indpred IS NOT NULL)
+                  AND ix.indisvalid
+                  AND NOT p.prosecdef
+                  AND p.proconfig IS NULL
+            )
+            SELECT DISTINCT
+                current_database() AS database_name,
+                i.indrelid::regclass::text AS table_name,
+                i.indexrelid::regclass::text AS index_name,
+                pg_catalog.pg_get_userbyid(i.owner_oid) AS table_owner,
+                i.funcoid::regprocedure::text AS inlined_function,
+                n.nspname AS unreachable_schema,
+                'DROP INDEX ' || i.indexrelid::regclass::text || '; -- re-create after the upgrade' AS suggested_fix
+            FROM inlinable i
+            JOIN pg_catalog.pg_namespace n
+              ON n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+             AND i.body ~ ('\m' || n.nspname || '[[:space:]]*\.')
+            WHERE NOT pg_catalog.pg_has_role(i.owner_oid, n.nspowner, 'USAGE')
+            ORDER BY 2, 3, 6;" \
+            "${output_file}" \
+            "53"
         # Close the checks table (HTML only)
         if [ "${REPORT_FORMAT}" != "text" ]; then
             cat >> "${output_file}" <<EOF

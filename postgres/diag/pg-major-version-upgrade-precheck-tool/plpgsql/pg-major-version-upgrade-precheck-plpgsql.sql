@@ -2312,6 +2312,148 @@ BEGIN
     RETURN NEXT;
     RAISE NOTICE '';
 
+    -- --------------------------------------------
+    -- Check 52. extension_acl_grantor_mismatch [per-database]
+    -- (All versions.  An extension object whose owner changed after installation
+    --  keeps the original grantor in pg_init_privs.  pg_upgrade rebuilds those
+    --  initial privileges under SET SESSION AUTHORIZATION of that grantor, which
+    --  no longer owns the object, so pg_restore aborts with permission denied.
+    --  A superuser grantor is exempt: it bypasses the ownership check.)
+    -- --------------------------------------------
+    v_detail := '';
+    RAISE NOTICE '=== 52. extension_acl_grantor_mismatch [per-database] ===';
+    WITH owners AS (
+        SELECT 'pg_proc'::regclass AS cls, oid, proowner AS owner FROM pg_catalog.pg_proc
+        UNION ALL SELECT 'pg_class'::regclass, oid, relowner FROM pg_catalog.pg_class
+        UNION ALL SELECT 'pg_type'::regclass, oid, typowner FROM pg_catalog.pg_type
+        UNION ALL SELECT 'pg_namespace'::regclass, oid, nspowner FROM pg_catalog.pg_namespace
+        UNION ALL SELECT 'pg_language'::regclass, oid, lanowner FROM pg_catalog.pg_language
+        UNION ALL SELECT 'pg_foreign_data_wrapper'::regclass, oid, fdwowner FROM pg_catalog.pg_foreign_data_wrapper
+        UNION ALL SELECT 'pg_foreign_server'::regclass, oid, srvowner FROM pg_catalog.pg_foreign_server
+    )
+    SELECT count(*) INTO v_count FROM (
+        SELECT DISTINCT i.identity, o.owner, a.grantor
+        FROM pg_catalog.pg_init_privs ip
+        JOIN owners o ON o.cls = ip.classoid AND o.oid = ip.objoid
+        CROSS JOIN LATERAL pg_catalog.aclexplode(ip.initprivs) a
+        CROSS JOIN LATERAL pg_catalog.pg_identify_object(ip.classoid, ip.objoid, ip.objsubid) i
+        WHERE ip.privtype = 'e'
+          AND a.grantor <> o.owner
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = a.grantor AND r.rolsuper)
+    ) y;
+    IF v_count > 0 THEN
+        v_status := '❌ FAILED';
+        v_msg := v_count || ' extension object(s) whose owner no longer matches the grantor recorded in pg_init_privs. pg_upgrade replays the initial privileges as that grantor and pg_restore aborts with permission denied. Restore the owner to the recorded grantor, or drop the extension before the upgrade and re-create it afterwards.';
+        WITH owners AS (
+            SELECT 'pg_proc'::regclass AS cls, oid, proowner AS owner FROM pg_catalog.pg_proc
+            UNION ALL SELECT 'pg_class'::regclass, oid, relowner FROM pg_catalog.pg_class
+            UNION ALL SELECT 'pg_type'::regclass, oid, typowner FROM pg_catalog.pg_type
+            UNION ALL SELECT 'pg_namespace'::regclass, oid, nspowner FROM pg_catalog.pg_namespace
+            UNION ALL SELECT 'pg_language'::regclass, oid, lanowner FROM pg_catalog.pg_language
+            UNION ALL SELECT 'pg_foreign_data_wrapper'::regclass, oid, fdwowner FROM pg_catalog.pg_foreign_data_wrapper
+            UNION ALL SELECT 'pg_foreign_server'::regclass, oid, srvowner FROM pg_catalog.pg_foreign_server
+        )
+        SELECT string_agg(DISTINCT
+                   coalesce(e.extname, '?') || ' | ' || i.type || ' ' || i.identity ||
+                   ' | owner=' || pg_catalog.pg_get_userbyid(o.owner) ||
+                   ' | initprivs grantor=' || pg_catalog.pg_get_userbyid(a.grantor),
+                   E'\n    ')
+        INTO v_detail
+        FROM pg_catalog.pg_init_privs ip
+        JOIN owners o ON o.cls = ip.classoid AND o.oid = ip.objoid
+        CROSS JOIN LATERAL pg_catalog.aclexplode(ip.initprivs) a
+        CROSS JOIN LATERAL pg_catalog.pg_identify_object(ip.classoid, ip.objoid, ip.objsubid) i
+        LEFT JOIN pg_catalog.pg_depend d ON d.classid = ip.classoid AND d.objid = ip.objoid AND d.deptype = 'e'
+        LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+        WHERE ip.privtype = 'e'
+          AND a.grantor <> o.owner
+          AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = a.grantor AND r.rolsuper);
+    ELSE
+        v_status := '✓ PASSED';
+        v_msg := 'No extension object whose owner differs from the pg_init_privs grantor.';
+    END IF;
+    RAISE NOTICE '%: %', v_status, v_msg;
+    IF v_detail IS NOT NULL AND v_detail != '' THEN
+        RAISE NOTICE '  Detail:'; RAISE NOTICE '    %', v_detail;
+    END IF;
+    check_id := '52'; check_scope := 'per-database'; status := v_status; message := v_msg; detail := v_detail;
+    RETURN NEXT;
+    RAISE NOTICE '';
+
+    -- --------------------------------------------
+    -- Check 53. expression_index_schema_privilege [per-database]
+    -- (All versions.  pg_upgrade restores objects before privileges, and
+    --  CREATE INDEX evaluates the expression as the table owner, so an inlinable
+    --  SQL function whose body reaches another schema fails with permission
+    --  denied for schema.  Ownership and role membership are restored in the main
+    --  pass, so only GRANT-based access breaks.  Only inlinable functions matter:
+    --  pg_upgrade preserves relfilenodes and never rebuilds indexes.)
+    -- --------------------------------------------
+    v_detail := '';
+    RAISE NOTICE '=== 53. expression_index_schema_privilege [per-database] ===';
+    WITH inlinable AS (
+        SELECT ix.indexrelid, ix.indrelid, t.relowner AS owner_oid, p.oid AS funcoid,
+               regexp_replace(p.prosrc, '--.*$', '', 'gn') AS body
+        FROM pg_catalog.pg_index ix
+        JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+        JOIN pg_catalog.pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = ix.indexrelid
+                                   AND d.refclassid = 'pg_proc'::regclass
+        JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid
+        JOIN pg_catalog.pg_language l ON l.oid = p.prolang AND l.lanname = 'sql'
+        WHERE (ix.indexprs IS NOT NULL OR ix.indpred IS NOT NULL)
+          AND ix.indisvalid
+          AND NOT p.prosecdef
+          AND p.proconfig IS NULL
+    )
+    SELECT count(*) INTO v_count FROM (
+        SELECT DISTINCT i.indexrelid, n.nspname
+        FROM inlinable i
+        JOIN pg_catalog.pg_namespace n
+          ON n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+         AND i.body ~ ('\m' || n.nspname || '[[:space:]]*\.')
+        WHERE NOT pg_catalog.pg_has_role(i.owner_oid, n.nspowner, 'USAGE')
+    ) y;
+    IF v_count > 0 THEN
+        v_status := '❌ FAILED';
+        v_msg := v_count || ' expression index(es) whose inlined SQL function reaches a schema the table owner cannot reach without a GRANT. Drop the index before the upgrade and re-create it after, or give the schema to a dedicated NOLOGIN role granted to the table owners. The match is textual: confirm the function body really calls into that schema before acting.';
+        WITH inlinable AS (
+            SELECT ix.indexrelid, ix.indrelid, t.relowner AS owner_oid, p.oid AS funcoid,
+                   regexp_replace(p.prosrc, '--.*$', '', 'gn') AS body
+            FROM pg_catalog.pg_index ix
+            JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+            JOIN pg_catalog.pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = ix.indexrelid
+                                       AND d.refclassid = 'pg_proc'::regclass
+            JOIN pg_catalog.pg_proc p ON p.oid = d.refobjid
+            JOIN pg_catalog.pg_language l ON l.oid = p.prolang AND l.lanname = 'sql'
+            WHERE (ix.indexprs IS NOT NULL OR ix.indpred IS NOT NULL)
+              AND ix.indisvalid
+              AND NOT p.prosecdef
+              AND p.proconfig IS NULL
+        )
+        SELECT string_agg(DISTINCT
+                   i.indexrelid::regclass::text || ' on ' || i.indrelid::regclass::text ||
+                   ' | owner=' || pg_catalog.pg_get_userbyid(i.owner_oid) ||
+                   ' | via ' || i.funcoid::regprocedure::text ||
+                   ' | unreachable schema=' || n.nspname,
+                   E'\n    ')
+        INTO v_detail
+        FROM inlinable i
+        JOIN pg_catalog.pg_namespace n
+          ON n.nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+         AND i.body ~ ('\m' || n.nspname || '[[:space:]]*\.')
+        WHERE NOT pg_catalog.pg_has_role(i.owner_oid, n.nspowner, 'USAGE');
+    ELSE
+        v_status := '✓ PASSED';
+        v_msg := 'No expression index depends on a schema the table owner can only reach through a GRANT.';
+    END IF;
+    RAISE NOTICE '%: %', v_status, v_msg;
+    IF v_detail IS NOT NULL AND v_detail != '' THEN
+        RAISE NOTICE '  Detail:'; RAISE NOTICE '    %', v_detail;
+    END IF;
+    check_id := '53'; check_scope := 'per-database'; status := v_status; message := v_msg; detail := v_detail;
+    RETURN NEXT;
+    RAISE NOTICE '';
+
     -- ============================================
     -- Summary
     -- ============================================

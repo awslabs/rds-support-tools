@@ -18,7 +18,7 @@ Checks are organized into three categories:
 
 - **Standard Checks (1–23)**: Database health, performance, and compatibility analysis
 - **Blue/Green Deployment Checks (24–35c)**: Logical replication requirements for Blue/Green upgrades (can be ignored if not using Blue/Green deployments)
-- **Critical Upgrade Blocker Checks (36–46)**: Issues that will cause `pg_upgrade` to fail
+- **Critical Upgrade Blocker Checks (36–53)**: Issues that will cause `pg_upgrade` to fail
 
 Each check falls into one of two scopes:
 
