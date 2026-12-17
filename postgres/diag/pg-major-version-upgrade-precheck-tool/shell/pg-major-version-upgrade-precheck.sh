@@ -23,9 +23,9 @@
 #          with optional blue/green deployment specific checks
 # Features:
 #   - RDS configuration and CloudWatch metrics analysis
-#   - 23 standard SQL-based pre-upgrade checks (always executed)
+#   - 29 standard SQL-based pre-upgrade checks (always executed)
 #   - 11 additional blue/green deployment checks (optional with --blue-green flag)
-#   - 14 critical upgrade blocker checks (always executed, version-conditional)
+#   - 21 critical upgrade blocker checks (always executed, version-conditional)
 #   - Interactive HTML report with expandable details and checkbox indicators
 #   - Baseline statistics table creation
 #   - Support for both interactive and non-interactive execution
